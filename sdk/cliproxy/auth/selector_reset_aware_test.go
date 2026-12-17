@@ -1,0 +1,232 @@
+package auth
+
+import (
+	"context"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
+	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
+)
+
+func claudeAuthWithWeeklyReset(id string, observedAt, reset time.Time) *Auth {
+	return &Auth{
+		ID:       id,
+		Provider: "claude",
+		Quota: QuotaState{
+			ObservedAt: observedAt,
+			Signals: map[string]string{
+				"Anthropic-Ratelimit-Unified-7d-Reset":       strconv.FormatInt(reset.Unix(), 10),
+				"Anthropic-Ratelimit-Unified-7d-Status":      "allowed",
+				"Anthropic-Ratelimit-Unified-7d-Utilization": "0.4",
+			},
+		},
+	}
+}
+
+func pickResetAware(t *testing.T, now time.Time, model string, auths ...*Auth) *Auth {
+	t.Helper()
+	selector := &ResetAwareSelector{nowFunc: func() time.Time { return now }}
+	got, err := selector.Pick(context.Background(), "claude", model, cliproxyexecutor.Options{}, auths)
+	if err != nil {
+		t.Fatalf("Pick() error = %v", err)
+	}
+	if got == nil {
+		t.Fatalf("Pick() auth = nil")
+	}
+	return got
+}
+
+func TestResetAwareSelectorPick_SoonestWeeklyResetWins(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	observed := now.Add(-time.Minute)
+	work := claudeAuthWithWeeklyReset("a-work", observed, now.Add(4*24*time.Hour))
+	personal := claudeAuthWithWeeklyReset("b-personal", observed, now.Add(26*time.Hour))
+
+	for i := 0; i < 3; i++ {
+		if got := pickResetAware(t, now, "", work, personal); got.ID != "b-personal" {
+			t.Fatalf("pick %d = %q, want b-personal (resets first)", i, got.ID)
+		}
+	}
+}
+
+func TestResetAwareSelectorPick_UnobservedCredentialIsProbedFirst(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	known := claudeAuthWithWeeklyReset("a-known", now.Add(-time.Minute), now.Add(time.Hour))
+	fresh := &Auth{ID: "b-fresh", Provider: "claude"}
+
+	if got := pickResetAware(t, now, "", known, fresh); got.ID != "b-fresh" {
+		t.Fatalf("Pick() = %q, want b-fresh (no reset time learned yet)", got.ID)
+	}
+}
+
+func TestResetAwareSelectorPick_SkipsCredentialInCooldown(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	model := "claude-test"
+	soon := claudeAuthWithWeeklyReset("a-soon", now.Add(-time.Minute), now.Add(time.Hour))
+	soon.ModelStates = map[string]*ModelState{
+		model: {
+			Status:         StatusActive,
+			Unavailable:    true,
+			NextRetryAfter: now.Add(30 * time.Minute),
+			Quota:          QuotaState{Exceeded: true},
+		},
+	}
+	later := claudeAuthWithWeeklyReset("b-later", now.Add(-time.Minute), now.Add(5*24*time.Hour))
+
+	if got := pickResetAware(t, now, model, soon, later); got.ID != "b-later" {
+		t.Fatalf("Pick() = %q, want b-later (a-soon is rate-limited)", got.ID)
+	}
+}
+
+func TestResetAwareSelectorPick_RespectsPriority(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	soonLow := claudeAuthWithWeeklyReset("a-soon-low", now.Add(-time.Minute), now.Add(time.Hour))
+	soonLow.Attributes = map[string]string{"priority": "0"}
+	laterHigh := claudeAuthWithWeeklyReset("b-later-high", now.Add(-time.Minute), now.Add(5*24*time.Hour))
+	laterHigh.Attributes = map[string]string{"priority": "10"}
+
+	if got := pickResetAware(t, now, "", soonLow, laterHigh); got.ID != "b-later-high" {
+		t.Fatalf("Pick() = %q, want b-later-high (higher priority tier)", got.ID)
+	}
+}
+
+func TestResetAwareSelectorPick_FallsBackToRoundRobinWithoutResetData(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	auths := []*Auth{{ID: "a", Provider: "gemini"}, {ID: "b", Provider: "gemini"}}
+	selector := &ResetAwareSelector{nowFunc: func() time.Time { return now }}
+
+	seen := map[string]bool{}
+	for i := 0; i < 4; i++ {
+		got, err := selector.Pick(context.Background(), "gemini", "", cliproxyexecutor.Options{}, auths)
+		if err != nil {
+			t.Fatalf("Pick() error = %v", err)
+		}
+		seen[got.ID] = true
+	}
+	if !seen["a"] || !seen["b"] {
+		t.Fatalf("round-robin fallback visited %v, want both a and b", seen)
+	}
+}
+
+func TestClaudeWeeklyResetAt(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	unix := func(ts time.Time) string { return strconv.FormatInt(ts.Unix(), 10) }
+
+	tests := []struct {
+		name    string
+		signals map[string]string
+		want    time.Time
+		wantOK  bool
+	}{
+		{
+			name:    "account-wide window",
+			signals: map[string]string{"Anthropic-Ratelimit-Unified-7d-Reset": unix(now.Add(48 * time.Hour))},
+			want:    now.Add(48 * time.Hour),
+			wantOK:  true,
+		},
+		{
+			name: "account-wide window wins over model family",
+			signals: map[string]string{
+				"Anthropic-Ratelimit-Unified-7d-Reset":       unix(now.Add(48 * time.Hour)),
+				"Anthropic-Ratelimit-Unified-7d_fable-Reset": unix(now.Add(2 * time.Hour)),
+			},
+			want:   now.Add(48 * time.Hour),
+			wantOK: true,
+		},
+		{
+			name: "earliest model family when no account-wide window",
+			signals: map[string]string{
+				"Anthropic-Ratelimit-Unified-7d_fable-Reset":  unix(now.Add(30 * time.Hour)),
+				"Anthropic-Ratelimit-Unified-7d_sonnet-Reset": unix(now.Add(10 * time.Hour)),
+			},
+			want:   now.Add(10 * time.Hour),
+			wantOK: true,
+		},
+		{
+			name:    "overage window ignored",
+			signals: map[string]string{"Anthropic-Ratelimit-Unified-7d_oi-Reset": unix(now.Add(time.Hour))},
+			wantOK:  false,
+		},
+		{
+			name:    "five hour window alone is not weekly",
+			signals: map[string]string{"Anthropic-Ratelimit-Unified-5h-Reset": unix(now.Add(time.Hour))},
+			wantOK:  false,
+		},
+		{
+			name:    "stale reset rolls forward a week",
+			signals: map[string]string{"Anthropic-Ratelimit-Unified-7d-Reset": unix(now.Add(-time.Hour))},
+			want:    now.Add(-time.Hour + claudeWeeklyWindow),
+			wantOK:  true,
+		},
+		{
+			name:    "lower-case key and RFC 3339 value",
+			signals: map[string]string{"anthropic-ratelimit-unified-7d-reset": now.Add(3 * time.Hour).Format(time.RFC3339)},
+			want:    now.Add(3 * time.Hour),
+			wantOK:  true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := claudeWeeklyResetAt(tt.signals, now)
+			if ok != tt.wantOK {
+				t.Fatalf("ok = %v, want %v", ok, tt.wantOK)
+			}
+			if ok && !got.Equal(tt.want) {
+				t.Fatalf("reset = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestResetAwareSelector_ManagerPicksSoonestWeeklyReset(t *testing.T) {
+	ctx := context.Background()
+	reg := registry.GetGlobalRegistry()
+	manager := NewManager(nil, &ResetAwareSelector{}, nil)
+	provider := "claude"
+	model := "reset-aware-manager-model"
+	manager.RegisterExecutor(&issue7756DummyExecutor{id: provider})
+
+	now := time.Now()
+	laterID := "reset-aware-manager-a-later"
+	soonID := "reset-aware-manager-b-soon"
+	for _, auth := range []*Auth{
+		claudeAuthWithWeeklyReset(laterID, now, now.Add(5*24*time.Hour)),
+		claudeAuthWithWeeklyReset(soonID, now, now.Add(20*time.Hour)),
+	} {
+		auth.Status = StatusActive
+		reg.RegisterClient(auth.ID, provider, []*registry.ModelInfo{{ID: model}})
+		id := auth.ID
+		t.Cleanup(func() { reg.UnregisterClient(id) })
+		if _, errReg := manager.Register(ctx, auth); errReg != nil {
+			t.Fatalf("Register(%s) error = %v", auth.ID, errReg)
+		}
+	}
+	manager.RefreshSchedulerAll()
+
+	for i := 0; i < 3; i++ {
+		selected, _, errPick := manager.pickNext(ctx, provider, model, cliproxyexecutor.Options{}, nil)
+		if errPick != nil {
+			t.Fatalf("pickNext() error = %v", errPick)
+		}
+		if selected == nil || selected.ID != soonID {
+			t.Fatalf("pickNext() #%d = %v, want %s", i, selected, soonID)
+		}
+	}
+
+	// With the soonest credential already tried, the request fails over to the other one.
+	selected, _, errPick := manager.pickNext(ctx, provider, model, cliproxyexecutor.Options{}, map[string]struct{}{soonID: {}})
+	if errPick != nil {
+		t.Fatalf("pickNext(tried) error = %v", errPick)
+	}
+	if selected == nil || selected.ID != laterID {
+		t.Fatalf("pickNext(tried) = %v, want %s", selected, laterID)
+	}
+}

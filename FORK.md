@@ -1,0 +1,35 @@
+# About this fork
+
+This is a fork of [router-for-me/CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)
+with one addition: the `reset-aware` routing strategy. Everything else, including the CPAMC
+management panel, is upstream.
+
+## reset-aware routing
+
+```yaml
+routing:
+  strategy: "reset-aware"
+  session-affinity: true
+```
+
+Each new request (or new session, with `session-affinity`) goes to the Claude account whose
+weekly (7-day) usage window resets soonest, so allowance that is about to expire is used
+first. In order of preference, among accounts that are not disabled or rate-limited and are in
+the highest priority tier:
+
+1. An account that has not answered a request yet, so its reset time is learned.
+2. The account with the soonest weekly reset, read from the
+   `anthropic-ratelimit-unified-7d-reset` header of its last response.
+3. Round-robin, for accounts with no Claude reset data (other providers).
+
+When the chosen account is rate-limited it goes into cooldown and traffic moves to the next
+account by itself. Code: `sdk/cliproxy/auth/selector_reset_aware.go`, tests next to it.
+
+## Keeping up with upstream
+
+```bash
+git fetch upstream
+git rebase upstream/main      # on branch reset-aware-routing
+go test ./sdk/cliproxy/... ./internal/api/handlers/management/
+CGO_ENABLED=0 go build -o cli-proxy-api.exe ./cmd/server
+```
