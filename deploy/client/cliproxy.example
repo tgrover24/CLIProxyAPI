@@ -1,0 +1,4 @@
+# Copy to ~/.cliproxy (Windows: C:\Users\<you>\.cliproxy) and fill in.
+# The key is the "API key" line of secrets.txt on the machine running the proxy.
+CLIPROXY_URL=https://cliproxy.your-tailnet.ts.net
+CLIPROXY_KEY=sk-cpa-...

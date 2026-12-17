@@ -37,6 +37,12 @@ after a sooner-resetting account is known.
 
 Code: `sdk/cliproxy/auth/selector_reset_aware.go`, tests next to it.
 
+## Claude Code launcher with fallback
+
+`deploy/client/` has a `claude` launcher for PowerShell and bash/zsh: it uses the proxy while
+it is healthy and your own claude.ai login when it is not. See
+[deploy/client/README.md](deploy/client/README.md).
+
 ## Keeping up with upstream
 
 ```bash

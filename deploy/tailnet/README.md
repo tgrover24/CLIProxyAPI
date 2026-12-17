@@ -37,16 +37,10 @@ The proxy picks them up without a restart.
 
 ## Point Claude Code at it
 
-In `~/.claude/settings.json` on each machine (use the API key from `secrets.txt`):
-
-```json
-{
-  "env": {
-    "ANTHROPIC_BASE_URL": "https://cliproxy.<your-tailnet>.ts.net",
-    "ANTHROPIC_AUTH_TOKEN": "sk-cpa-..."
-  }
-}
-```
+Use the launcher in [`../client`](../client/README.md) on each machine: `claude` then uses the
+proxy while it is healthy and falls back to your own claude.ai login when it is not. Put the
+proxy address (`https://cliproxy.<your-tailnet>.ts.net`) and the API key from `secrets.txt` in
+`~/.cliproxy`.
 
 ## Everyday commands
 
