@@ -1,0 +1,51 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>cliproxyapi</Name>
+  <Repository>tgrover24/cliproxyapi:latest</Repository>
+  <Registry>https://hub.docker.com/r/tgrover24/cliproxyapi/</Registry>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/tgrover24/CLIProxyAPI/blob/reset-aware-routing/deploy/SETUP.md</Support>
+  <Project>https://github.com/tgrover24/CLIProxyAPI</Project>
+  <ReadMe/>
+  <Overview>CLIProxyAPI, reset-aware fork: pools Claude accounts and routes each request to the account whose usage window ends soonest. Reached only over Tailscale Serve at https://cliproxy.&lt;tailnet&gt;.ts.net (no LAN port). Setup: deploy/SETUP.md in the repository.</Overview>
+  <Category/>
+  <WebUI/>
+  <TemplateURL/>
+  <Icon/>
+  <ExtraParams/>
+  <PostArgs/>
+  <CPUset/>
+  <DateInstalled/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires/>
+  <Config Name="Config" Target="/CLIProxyAPI/config.yaml" Default="/mnt/user/appdata/cliproxyapi/config.yaml" Mode="rw" Description="Proxy settings and keys" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/cliproxyapi/config.yaml</Config>
+  <Config Name="Accounts" Target="/root/.cli-proxy-api" Default="/mnt/user/appdata/cliproxyapi/auths" Mode="rw" Description="Claude account logins and reset times" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/cliproxyapi/auths</Config>
+  <Config Name="Logs" Target="/CLIProxyAPI/logs" Default="/mnt/user/appdata/cliproxyapi/logs" Mode="rw" Description="" Type="Path" Display="always" Required="false" Mask="false">/mnt/user/appdata/cliproxyapi/logs</Config>
+  <Config Name="Tailscale state" Target="/tailscale" Default="/mnt/user/appdata/cliproxyapi/tailscale" Mode="rw" Description="Tailscale login of this container" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/cliproxyapi/tailscale</Config>
+  <Config Name="TZ" Target="TZ" Default="America/New_York" Mode="" Description="Time zone for logs" Type="Variable" Display="always" Required="false" Mask="false">America/New_York</Config>
+  <TailscaleEnabled>true</TailscaleEnabled>
+  <TailscaleIsExitNode>false</TailscaleIsExitNode>
+  <TailscaleHostname>cliproxy</TailscaleHostname>
+  <TailscaleExitNodeIP/>
+  <TailscaleSSH>false</TailscaleSSH>
+  <TailscaleUserspaceNetworking>false</TailscaleUserspaceNetworking>
+  <TailscaleLANAccess>false</TailscaleLANAccess>
+  <TailscaleServe>serve</TailscaleServe>
+  <TailscaleWebUI/>
+  <TailscaleServePort>8317</TailscaleServePort>
+  <TailscaleServeTarget/>
+  <TailscaleServeLocalPath/>
+  <TailscaleServeProtocol/>
+  <TailscaleServeProtocolPort/>
+  <TailscaleServePath/>
+  <TailscaleDParams/>
+  <TailscaleParams/>
+  <TailscaleRoutes/>
+  <TailscaleAcceptRoutes>false</TailscaleAcceptRoutes>
+  <TailscaleTroubleshooting>false</TailscaleTroubleshooting>
+  <TailscaleStateDir>/tailscale/.tailscale_state</TailscaleStateDir>
+</Container>

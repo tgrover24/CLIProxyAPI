@@ -1,9 +1,9 @@
-# Runtime config for the tailnet Docker deployment. setup.sh copies this to config.yaml
-# and fills in the two keys. Full reference: ../../config.example.yaml
+# Runtime config for a server (deploy/tailnet with compose, or Unraid: see ../SETUP.md).
+# Replace the two keys (setup.sh does it with new ones). Full reference: ../../config.example.yaml
 config-version: 8
 
 server:
-  # Loopback inside the shared tailscale network. Tailnet access goes through Tailscale Serve.
+  # Loopback inside the container (or the shared tailscale network). Only Tailscale Serve reaches it.
   host: "127.0.0.1"
   port: 8317
 
@@ -20,7 +20,7 @@ access:
     - "__API_KEY__"
 
 routing:
-  # Fork feature: send traffic to the Claude account whose weekly window resets soonest.
+  # Fork feature: use the account whose 5-hour window ends soonest, keep fresh ones in reserve.
   strategy: "reset-aware"
   # Off on purpose: reset-aware already sends every request to the same account (the one that
   # resets soonest). Affinity would pin a conversation to whichever account it started on,
@@ -28,5 +28,10 @@ routing:
   session-affinity: false
 
 oauth:
-  # Mounted from ./auths on the server.
+  # The mounted auths folder on the server.
   auth-dir: "/root/.cli-proxy-api"
+
+observability:
+  logs:
+    # Lets the panel's Logs Viewer show the "reset-aware: now using ..." lines.
+    logging-to-file: true

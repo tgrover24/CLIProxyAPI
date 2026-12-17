@@ -4,6 +4,9 @@ This is a fork of [router-for-me/CLIProxyAPI](https://github.com/router-for-me/C
 with one addition: the `reset-aware` routing strategy. Everything else, including the CPAMC
 management panel, is upstream.
 
+**Setting up a server, a laptop, or a new Claude account:** follow
+[deploy/SETUP.md](deploy/SETUP.md). It is written so an AI agent can run it.
+
 ## reset-aware routing
 
 ```yaml
