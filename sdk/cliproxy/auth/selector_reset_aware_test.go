@@ -25,7 +25,7 @@ func claudeAuthWithWeeklyReset(id string, observedAt, reset time.Time) *Auth {
 	}
 }
 
-func pickResetAware(t *testing.T, now time.Time, model string, auths ...*Auth) *Auth {
+func pickWithResetAware(t *testing.T, now time.Time, model string, auths ...*Auth) *Auth {
 	t.Helper()
 	selector := &ResetAwareSelector{nowFunc: func() time.Time { return now }}
 	got, err := selector.Pick(context.Background(), "claude", model, cliproxyexecutor.Options{}, auths)
@@ -46,7 +46,7 @@ func TestResetAwareSelectorPick_SoonestWeeklyResetWins(t *testing.T) {
 	personal := claudeAuthWithWeeklyReset("b-personal", observed, now.Add(26*time.Hour))
 
 	for i := 0; i < 3; i++ {
-		if got := pickResetAware(t, now, "", work, personal); got.ID != "b-personal" {
+		if got := pickWithResetAware(t, now, "", work, personal); got.ID != "b-personal" {
 			t.Fatalf("pick %d = %q, want b-personal (resets first)", i, got.ID)
 		}
 	}
@@ -58,7 +58,7 @@ func TestResetAwareSelectorPick_UnobservedCredentialIsProbedFirst(t *testing.T) 
 	known := claudeAuthWithWeeklyReset("a-known", now.Add(-time.Minute), now.Add(time.Hour))
 	fresh := &Auth{ID: "b-fresh", Provider: "claude"}
 
-	if got := pickResetAware(t, now, "", known, fresh); got.ID != "b-fresh" {
+	if got := pickWithResetAware(t, now, "", known, fresh); got.ID != "b-fresh" {
 		t.Fatalf("Pick() = %q, want b-fresh (no reset time learned yet)", got.ID)
 	}
 }
@@ -78,7 +78,7 @@ func TestResetAwareSelectorPick_SkipsCredentialInCooldown(t *testing.T) {
 	}
 	later := claudeAuthWithWeeklyReset("b-later", now.Add(-time.Minute), now.Add(5*24*time.Hour))
 
-	if got := pickResetAware(t, now, model, soon, later); got.ID != "b-later" {
+	if got := pickWithResetAware(t, now, model, soon, later); got.ID != "b-later" {
 		t.Fatalf("Pick() = %q, want b-later (a-soon is rate-limited)", got.ID)
 	}
 }
@@ -91,7 +91,7 @@ func TestResetAwareSelectorPick_RespectsPriority(t *testing.T) {
 	laterHigh := claudeAuthWithWeeklyReset("b-later-high", now.Add(-time.Minute), now.Add(5*24*time.Hour))
 	laterHigh.Attributes = map[string]string{"priority": "10"}
 
-	if got := pickResetAware(t, now, "", soonLow, laterHigh); got.ID != "b-later-high" {
+	if got := pickWithResetAware(t, now, "", soonLow, laterHigh); got.ID != "b-later-high" {
 		t.Fatalf("Pick() = %q, want b-later-high (higher priority tier)", got.ID)
 	}
 }
@@ -228,5 +228,101 @@ func TestResetAwareSelector_ManagerPicksSoonestWeeklyReset(t *testing.T) {
 	}
 	if selected == nil || selected.ID != laterID {
 		t.Fatalf("pickNext(tried) = %v, want %s", selected, laterID)
+	}
+}
+
+// claudeAuthWithWindows builds a Claude credential whose last response reported both windows.
+// A zero fiveHourReset leaves the 5-hour headers out.
+func claudeAuthWithWindows(id string, observedAt, fiveHourReset, weeklyReset time.Time) *Auth {
+	auth := claudeAuthWithWeeklyReset(id, observedAt, weeklyReset)
+	if !fiveHourReset.IsZero() {
+		auth.Quota.Signals["Anthropic-Ratelimit-Unified-5h-Reset"] = strconv.FormatInt(fiveHourReset.Unix(), 10)
+		auth.Quota.Signals["Anthropic-Ratelimit-Unified-5h-Status"] = "allowed"
+	}
+	return auth
+}
+
+func TestResetAwareSelectorPick_RunningFiveHourWindowBeatsIdle(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	observed := now.Add(-time.Minute)
+	running := claudeAuthWithWindows("a-running", observed, now.Add(2*time.Hour), now.Add(5*24*time.Hour))
+	// Idle: its last window ended an hour ago, even though its weekly window resets sooner.
+	idle := claudeAuthWithWindows("b-idle", observed, now.Add(-time.Hour), now.Add(24*time.Hour))
+
+	if got := pickWithResetAware(t, now, "", running, idle); got.ID != "a-running" {
+		t.Fatalf("Pick() = %q, want a-running (keep the idle window in reserve)", got.ID)
+	}
+}
+
+func TestResetAwareSelectorPick_SoonestEndingFiveHourWindowWins(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	observed := now.Add(-time.Minute)
+	endsLater := claudeAuthWithWindows("a-later", observed, now.Add(4*time.Hour), now.Add(24*time.Hour))
+	endsSoon := claudeAuthWithWindows("b-soon", observed, now.Add(30*time.Minute), now.Add(5*24*time.Hour))
+
+	if got := pickWithResetAware(t, now, "", endsLater, endsSoon); got.ID != "b-soon" {
+		t.Fatalf("Pick() = %q, want b-soon (its leftover is lost first)", got.ID)
+	}
+}
+
+func TestResetAwareSelectorPick_IdleCredentialsUseSoonestWeeklyReset(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	observed := now.Add(-6 * time.Hour)
+	weeklyLater := claudeAuthWithWindows("a-weekly-later", observed, now.Add(-time.Hour), now.Add(4*24*time.Hour))
+	weeklySoon := claudeAuthWithWindows("b-weekly-soon", observed, now.Add(-2*time.Hour), now.Add(24*time.Hour))
+
+	if got := pickWithResetAware(t, now, "", weeklyLater, weeklySoon); got.ID != "b-weekly-soon" {
+		t.Fatalf("Pick() = %q, want b-weekly-soon", got.ID)
+	}
+}
+
+func TestResetAwareSelectorPick_UnobservedDoesNotInterruptRunningWindow(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	running := claudeAuthWithWindows("b-running", now.Add(-time.Minute), now.Add(3*time.Hour), now.Add(5*24*time.Hour))
+	fresh := &Auth{ID: "a-fresh", Provider: "claude"}
+
+	if got := pickWithResetAware(t, now, "", running, fresh); got.ID != "b-running" {
+		t.Fatalf("Pick() = %q, want b-running (a-fresh stays in reserve)", got.ID)
+	}
+}
+
+// TestResetAwareSelectorPick_HandOverKeepsWorkContinuous walks one account running out, the
+// other taking over with a fresh window, and the first coming back without stealing traffic.
+func TestResetAwareSelectorPick_HandOverKeepsWorkContinuous(t *testing.T) {
+	t.Parallel()
+	model := "claude-test"
+	start := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
+	work := claudeAuthWithWindows("a-work", start, start.Add(5*time.Hour), start.Add(48*time.Hour))
+	personal := claudeAuthWithWindows("b-personal", start.Add(-24*time.Hour), start.Add(-19*time.Hour), start.Add(96*time.Hour))
+
+	// 09:00: work's window is running, personal is idle in reserve.
+	if got := pickWithResetAware(t, start, model, work, personal); got.ID != "a-work" {
+		t.Fatalf("09:00 Pick() = %q, want a-work", got.ID)
+	}
+
+	// 11:00: work hits its 5-hour limit and cools down until 14:00; personal starts a window.
+	at11 := start.Add(2 * time.Hour)
+	work.ModelStates = map[string]*ModelState{model: {
+		Status:         StatusActive,
+		Unavailable:    true,
+		NextRetryAfter: start.Add(5 * time.Hour),
+		Quota:          QuotaState{Exceeded: true, NextRecoverAt: start.Add(5 * time.Hour)},
+	}}
+	if got := pickWithResetAware(t, at11, model, work, personal); got.ID != "b-personal" {
+		t.Fatalf("11:00 Pick() = %q, want b-personal", got.ID)
+	}
+	personal.Quota.ObservedAt = at11
+	personal.Quota.Signals["Anthropic-Ratelimit-Unified-5h-Reset"] = strconv.FormatInt(at11.Add(5*time.Hour).Unix(), 10)
+
+	// 14:30: work has recovered with a fresh window, but personal's window is still running,
+	// so traffic stays on personal and work's full window waits in reserve.
+	at1430 := start.Add(5*time.Hour + 30*time.Minute)
+	work.ModelStates = nil
+	if got := pickWithResetAware(t, at1430, model, work, personal); got.ID != "b-personal" {
+		t.Fatalf("14:30 Pick() = %q, want b-personal", got.ID)
 	}
 }

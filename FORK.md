@@ -12,18 +12,23 @@ routing:
   session-affinity: false
 ```
 
-Each request goes to the Claude account whose
-weekly (7-day) usage window resets soonest, so allowance that is about to expire is used
-first. In order of preference, among accounts that are not disabled or rate-limited and are in
-the highest priority tier:
+Each request goes to the Claude account chosen to keep you working without a pause and to
+waste as little allowance as possible. Among accounts that are not disabled or rate-limited and
+are in the highest priority tier:
 
-1. An account that has not answered a request yet, so its reset time is learned.
-2. The account with the soonest weekly reset, read from the
-   `anthropic-ratelimit-unified-7d-reset` header of its last response.
-3. Round-robin, for accounts with no Claude reset data (other providers).
+1. An account whose 5-hour window is running is used before one whose window is not. The idle
+   accounts keep a full window in reserve, ready when the running one hits its limit. (Using
+   two accounts at once would start both windows together, and both would run out together.)
+2. If several windows are running, the one that ends soonest is used: what is left in it is
+   lost when it ends.
+3. When no window is running, a new one starts on an account not seen yet (to learn its reset
+   times), or else on the account whose weekly window resets soonest, so weekly allowance that
+   expires first is used first.
+4. Accounts without Claude reset data (other providers) use round-robin.
 
-When the chosen account is rate-limited it goes into cooldown and traffic moves to the next
-account by itself.
+Reset times come from the `anthropic-ratelimit-unified-5h-reset` and `-7d-reset` headers of
+each account's last response. When an account hits a limit it goes into cooldown and traffic
+moves to the next account by itself.
 
 Leave `session-affinity` off. Every request already goes to the same account, so conversations
 keep their prompt cache. With affinity on, a conversation stays on the account it started on:

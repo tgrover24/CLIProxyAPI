@@ -199,11 +199,12 @@ access:
 # Routing strategy for selecting credentials when multiple match.
 routing:
   strategy: "round-robin" # round-robin (default), weighted-round-robin, fill-first, reset-aware
-  # reset-aware sends each request to the Claude credential whose weekly (7-day) window
-  # resets soonest, so allowance that is about to expire is used first. The reset time is
-  # read from the anthropic-ratelimit-unified-7d-reset header of the credential's last
-  # response; a credential with no response yet is tried first so its reset time is learned.
-  # Rate-limited credentials are in cooldown and are skipped, so traffic moves on by itself.
+  # reset-aware spends Claude allowance that is about to expire first and keeps a fresh
+  # 5-hour window in reserve, for continuous work. A credential whose 5-hour window is running
+  # is used until it hits its limit (the soonest-ending window first when several run); only
+  # then does another credential start a window, picked by soonest weekly (7-day) reset.
+  # Reset times come from the anthropic-ratelimit-unified-5h/7d-reset headers of each
+  # credential's last response. Rate-limited credentials are in cooldown and skipped.
   # Credential priority still applies first. Credentials without Claude reset data use
   # round-robin. Leave session-affinity off with reset-aware: every request already goes to the
   # same credential, and affinity would keep a conversation on the credential it started on
