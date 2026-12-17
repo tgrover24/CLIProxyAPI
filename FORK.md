@@ -30,8 +30,11 @@ Reset times come from the `anthropic-ratelimit-unified-5h-reset` and `-7d-reset`
 each account's last response. When an account hits a limit it goes into cooldown and traffic
 moves to the next account by itself.
 
-The reset times are also saved in `reset-aware.state` in the auth folder, so a restart does not
-forget them. Each time the chosen account changes, the log says which one and why, for example
+The proxy also reads each account's usage from Anthropic's usage endpoint (the one the panel's
+Quota Management page uses; it spends no allowance) at startup and every 5 minutes. That covers
+accounts that have not answered through the proxy yet, and usage made outside it, such as
+claude.ai in a browser or claude-relay's fallback. The reset times are saved in
+`reset-aware.state` in the auth folder, so a restart does not forget them. Each time the chosen account changes, the log says which one and why, for example
 `reset-aware: now using claude-...json (its 5-hour window is running and ends Thu 03:10)`.
 
 Leave `session-affinity` off. Every request already goes to the same account, so conversations

@@ -114,10 +114,12 @@ func (s *ResetAwareSelector) pick(available []*Auth, now time.Time) *Auth {
 		if candidate == nil || executorKeyFromAuth(candidate) != "claude" {
 			continue
 		}
+		// The newest of the live response headers and the remembered or polled reset times wins.
 		observedAt, signals := candidate.Quota.ObservedAt, candidate.Quota.Signals
-		if !observedAt.IsZero() && len(signals) > 0 {
+		r, known := s.remembered[candidate.ID]
+		if !observedAt.IsZero() && len(signals) > 0 && (!known || observedAt.After(r.ObservedAt)) {
 			changed = s.rememberLocked(candidate.ID, observedAt, signals) || changed
-		} else if r, ok := s.remembered[candidate.ID]; ok {
+		} else if known {
 			observedAt, signals = r.ObservedAt, r.Resets
 		}
 		rank := newResetAwareRank(candidate, observedAt, signals, now)
@@ -136,6 +138,69 @@ func (s *ResetAwareSelector) pick(available []*Auth, now time.Time) *Auth {
 		log.Infof("reset-aware: now using %s (%s)", best.auth.ID, best.reason())
 	}
 	return best.auth
+}
+
+// RecordUsage stores reset times read from the credential's usage endpoint (see
+// ClaudeUsageResets), which covers credentials that have not served a request through the
+// proxy and usage made outside it. It reports whether anything changed.
+func (s *ResetAwareSelector) RecordUsage(authID string, observedAt time.Time, resets map[string]string) bool {
+	if s == nil || authID == "" || len(resets) == 0 {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.loadLocked()
+	if r, ok := s.remembered[authID]; ok && r.ObservedAt.After(observedAt) {
+		return false
+	}
+	if !s.rememberLocked(authID, observedAt, resets) {
+		return false
+	}
+	s.saveLocked(observedAt)
+	return true
+}
+
+// UnwrapResetAwareSelector returns the reset-aware selector inside selector, if any.
+func UnwrapResetAwareSelector(selector Selector) *ResetAwareSelector {
+	switch typed := selector.(type) {
+	case *ResetAwareSelector:
+		return typed
+	case *SessionAffinitySelector:
+		if typed != nil {
+			return UnwrapResetAwareSelector(typed.fallback)
+		}
+	}
+	return nil
+}
+
+// ClaudeUsageResets converts a response of Anthropic's OAuth usage endpoint
+// (https://api.anthropic.com/api/oauth/usage) into the reset headers the selector ranks
+// by. A window without resets_at (not running) is left out.
+func ClaudeUsageResets(body []byte) (map[string]string, error) {
+	var usage struct {
+		FiveHour *struct {
+			ResetsAt string `json:"resets_at"`
+		} `json:"five_hour"`
+		SevenDay *struct {
+			ResetsAt string `json:"resets_at"`
+		} `json:"seven_day"`
+	}
+	if errDecode := json.Unmarshal(body, &usage); errDecode != nil {
+		return nil, fmt.Errorf("decode claude usage: %w", errDecode)
+	}
+	resets := make(map[string]string, 2)
+	add := func(window, raw string) {
+		if t, ok := parseResetTimestamp(raw); ok {
+			resets["anthropic-ratelimit-unified-"+window+"-reset"] = strconv.FormatInt(t.Unix(), 10)
+		}
+	}
+	if usage.FiveHour != nil {
+		add("5h", usage.FiveHour.ResetsAt)
+	}
+	if usage.SevenDay != nil {
+		add("7d", usage.SevenDay.ResetsAt)
+	}
+	return resets, nil
 }
 
 // resetSignals keeps only the reset headers of a Claude rate-limit snapshot.

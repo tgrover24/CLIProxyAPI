@@ -417,3 +417,90 @@ func TestResetAwareSelector_ForgetsStaleEntries(t *testing.T) {
 		t.Fatalf("state file = %s, want only b-new", raw)
 	}
 }
+
+const sampleClaudeUsage = `{"five_hour":{"utilization":56.0,"resets_at":"2026-12-17T06:10:00+00:00"},` +
+	`"seven_day":{"utilization":29.0,"resets_at":"2026-12-19T15:00:00+00:00"},"seven_day_opus":null,"extra_usage":{}}`
+
+func TestClaudeUsageResets(t *testing.T) {
+	t.Parallel()
+	resets, err := ClaudeUsageResets([]byte(sampleClaudeUsage))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resets["anthropic-ratelimit-unified-5h-reset"] != strconv.FormatInt(time.Date(2026, 12, 17, 6, 10, 0, 0, time.UTC).Unix(), 10) ||
+		resets["anthropic-ratelimit-unified-7d-reset"] != strconv.FormatInt(time.Date(2026, 12, 19, 15, 0, 0, 0, time.UTC).Unix(), 10) {
+		t.Fatalf("resets = %v", resets)
+	}
+
+	idle, err := ClaudeUsageResets([]byte(`{"five_hour":{"utilization":0,"resets_at":null},"seven_day":{"resets_at":"2026-12-19T15:00:00+00:00"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, running := idle["anthropic-ratelimit-unified-5h-reset"]; running || len(idle) != 1 {
+		t.Fatalf("idle resets = %v, want only the weekly reset", idle)
+	}
+	if _, err := ClaudeUsageResets([]byte("not json")); err == nil {
+		t.Fatalf("want an error for a broken body")
+	}
+}
+
+// TestResetAwareSelector_PolledUsageCoversUnseenCredential is the situation after a restart:
+// work answered live (window ends 03:10 local), personal has not answered but its usage says
+// its window ends sooner (01:10), so personal must win.
+func TestResetAwareSelector_PolledUsageCoversUnseenCredential(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 17, 4, 40, 0, 0, time.UTC)
+	work := claudeAuthWithWindows("a-work", now.Add(-time.Minute), time.Date(2026, 12, 17, 8, 10, 0, 0, time.UTC), time.Date(2026, 12, 17, 15, 0, 0, 0, time.UTC))
+	personal := &Auth{ID: "b-personal", Provider: "claude"}
+	s := NewResetAwareSelector("")
+	if got := s.pick([]*Auth{work, personal}, now); got.ID != "a-work" {
+		t.Fatalf("before the usage lookup Pick() = %q, want a-work", got.ID)
+	}
+
+	resets, err := ClaudeUsageResets([]byte(sampleClaudeUsage))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.RecordUsage("b-personal", now, resets) {
+		t.Fatalf("RecordUsage() = false, want a change")
+	}
+	if got := s.pick([]*Auth{work, personal}, now.Add(time.Second)); got.ID != "b-personal" {
+		t.Fatalf("after the usage lookup Pick() = %q, want b-personal (its window ends first)", got.ID)
+	}
+}
+
+func TestResetAwareSelector_NewestObservationWins(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 17, 4, 40, 0, 0, time.UTC)
+	other := claudeAuthWithWindows("z-other", now, now.Add(3*time.Hour), now.Add(48*time.Hour))
+	// Live headers from 10 minutes ago say the window ends in 1 hour.
+	a := claudeAuthWithWindows("a", now.Add(-10*time.Minute), now.Add(time.Hour), now.Add(24*time.Hour))
+	s := NewResetAwareSelector("")
+	s.pick([]*Auth{a, other}, now)
+
+	// A newer usage lookup says the window is no longer running (used up elsewhere and reset).
+	if !s.RecordUsage("a", now, map[string]string{"anthropic-ratelimit-unified-7d-reset": strconv.FormatInt(now.Add(24*time.Hour).Unix(), 10)}) {
+		t.Fatalf("newer usage should be recorded")
+	}
+	if got := s.pick([]*Auth{a, other}, now.Add(time.Second)); got.ID != "z-other" {
+		t.Fatalf("Pick() = %q, want z-other (a's window is over per the newer lookup)", got.ID)
+	}
+	// An older lookup does not overwrite newer data.
+	if s.RecordUsage("a", now.Add(-time.Hour), map[string]string{"anthropic-ratelimit-unified-5h-reset": "1"}) {
+		t.Fatalf("older usage must not replace newer data")
+	}
+}
+
+func TestUnwrapResetAwareSelector(t *testing.T) {
+	t.Parallel()
+	inner := NewResetAwareSelector("")
+	if UnwrapResetAwareSelector(inner) != inner {
+		t.Fatalf("direct selector not unwrapped")
+	}
+	if UnwrapResetAwareSelector(NewSessionAffinitySelector(inner)) != inner {
+		t.Fatalf("selector inside session affinity not unwrapped")
+	}
+	if UnwrapResetAwareSelector(&RoundRobinSelector{}) != nil {
+		t.Fatalf("round-robin unwrapped to a reset-aware selector")
+	}
+}
