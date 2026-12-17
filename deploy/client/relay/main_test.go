@@ -16,6 +16,8 @@ type upstream struct {
 	last   *http.Request
 	status int
 	body   string
+	// accounts answers /v1/reset-aware/status when set; otherwise that path is 404.
+	accounts string
 }
 
 func newUpstream(t *testing.T, name string, status int) *upstream {
@@ -24,6 +26,14 @@ func newUpstream(t *testing.T, name string, status int) *upstream {
 	u.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/models" {
 			_, _ = io.WriteString(w, `{"data":[{"id":"claude-haiku-5-5"}]}`)
+			return
+		}
+		if r.URL.Path == "/v1/reset-aware/status" {
+			if u.accounts == "" {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = io.WriteString(w, u.accounts)
 			return
 		}
 		u.last = r.Clone(r.Context())

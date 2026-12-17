@@ -10,8 +10,10 @@
 //     unchanged, so it runs on this laptop's own claude.ai login.
 //   - Everything else (account and other endpoints) always goes to api.anthropic.com.
 //
-// Settings are read from ~/.cliproxy (CLIPROXY_URL, CLIPROXY_KEY, optional RELAY_LISTEN) and
-// re-read on every health check, so edits apply without a restart.
+// Settings are read from ~/.cliproxy (CLIPROXY_URL, CLIPROXY_KEY, optional RELAY_LISTEN and
+// RELAY_NOTIFY=off) and re-read on every health check, so edits apply without a restart.
+//
+// http://127.0.0.1:8318/ shows which Claude account is answering (see accounts.go).
 package main
 
 import (
@@ -45,9 +47,10 @@ const (
 var version = "dev"
 
 type settings struct {
-	proxyURL string
-	proxyKey string
-	listen   string
+	proxyURL  string
+	proxyKey  string
+	listen    string
+	notifyOff bool
 }
 
 func readSettings(path string) settings {
@@ -77,6 +80,8 @@ func readSettings(path string) settings {
 			if value != "" {
 				s.listen = value
 			}
+		case "RELAY_NOTIFY":
+			s.notifyOff = strings.EqualFold(value, "off") || value == "0" || strings.EqualFold(value, "false")
 		}
 	}
 	return s
@@ -88,15 +93,20 @@ type relay struct {
 	direct       *http.Transport
 	tailnet      *http.Transport
 	checkNow     chan struct{}
+	// notifier shows a desktop notification; nil shows none.
+	notifier func(title, body string)
 
-	mu        sync.Mutex
-	cfg       settings
-	up        bool
-	reason    string
-	checkedAt time.Time
-	toProxy   int
-	toDirect  int
-	fallbacks int
+	mu              sync.Mutex
+	cfg             settings
+	up              bool
+	reason          string
+	checkedAt       time.Time
+	toProxy         int
+	toDirect        int
+	fallbacks       int
+	accounts        *proxyStatus
+	accountsProblem string
+	servedID        string
 }
 
 func newTransport(useEnvProxy bool) *http.Transport {
@@ -122,18 +132,31 @@ func (r *relay) snapshot() (settings, bool) {
 
 func (r *relay) setState(up bool, reason string) {
 	r.mu.Lock()
-	changed := up != r.up || r.checkedAt.IsZero()
+	first := r.checkedAt.IsZero()
+	changed := up != r.up || first
 	r.up = up
 	r.reason = reason
 	r.checkedAt = time.Now()
 	url := r.cfg.proxyURL
+	if !up {
+		r.accounts, r.accountsProblem = nil, ""
+	}
 	r.mu.Unlock()
-	if changed {
-		if up {
-			log.Printf("proxy %s is up: sending messages through it", url)
-		} else {
-			log.Printf("proxy %s is down (%s): sending messages straight to Anthropic", url, reason)
-		}
+	if !changed {
+		return
+	}
+	if up {
+		log.Printf("proxy %s is up: sending messages through it", url)
+	} else {
+		log.Printf("proxy %s is down (%s): sending messages straight to Anthropic", url, reason)
+	}
+	if first {
+		return
+	}
+	if up {
+		r.notify("Claude: back on the proxy", "Requests go through the shared accounts again.")
+	} else {
+		r.notify("Claude: using this laptop's login", "The proxy is not reachable ("+reason+"), so requests use your claude.ai login.")
 	}
 }
 
@@ -142,7 +165,7 @@ func (r *relay) setState(up bool, reason string) {
 func (r *relay) check() {
 	cfg := readSettings(r.settingsPath)
 	r.mu.Lock()
-	r.cfg.proxyURL, r.cfg.proxyKey = cfg.proxyURL, cfg.proxyKey
+	r.cfg.proxyURL, r.cfg.proxyKey, r.cfg.notifyOff = cfg.proxyURL, cfg.proxyKey, cfg.notifyOff
 	r.mu.Unlock()
 	if cfg.proxyURL == "" || cfg.proxyKey == "" {
 		r.setState(false, "CLIPROXY_URL or CLIPROXY_KEY missing in "+r.settingsPath)
@@ -170,6 +193,7 @@ func (r *relay) check() {
 		r.setState(false, "no Claude account signed in")
 	default:
 		r.setState(true, "")
+		r.setAccounts(r.fetchAccounts(cfg))
 	}
 }
 
@@ -215,8 +239,15 @@ func (r *relay) send(in *http.Request, body []byte, base string, viaProxy bool, 
 }
 
 func (r *relay) ServeHTTP(w http.ResponseWriter, in *http.Request) {
-	if in.URL.Path == "/relay/status" {
+	switch {
+	case in.URL.Path == "/relay/status":
 		r.status(w)
+		return
+	case in.URL.Path == "/relay/status.json":
+		r.statusJSON(w)
+		return
+	case in.Method == http.MethodGet && (in.URL.Path == "/" || in.URL.Path == "/relay"):
+		r.statusPage(w)
 		return
 	}
 	body, err := io.ReadAll(io.LimitReader(in.Body, maxRequestBytes+1))
@@ -311,7 +342,13 @@ func (r *relay) status(w http.ResponseWriter) {
 		mode = "direct (claude.ai login)"
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	fmt.Fprintf(w, "claude-relay %s\nmessages go to: %s\nproxy: %s\n", version, mode, r.cfg.proxyURL)
+	fmt.Fprintf(w, "claude-relay %s\nmessages go to: %s\nproxy: %s\nanswering now: %s\n", version, mode, r.cfg.proxyURL, r.inUseLocked())
+	if r.accounts != nil && r.accounts.Next != "" {
+		fmt.Fprintf(w, "next request: %s (%s)\n", r.accounts.label(r.accounts.Next), r.accounts.NextReason)
+	}
+	if r.accountsProblem != "" {
+		fmt.Fprintf(w, "accounts: %s\n", r.accountsProblem)
+	}
 	if r.reason != "" {
 		fmt.Fprintf(w, "proxy problem: %s\n", r.reason)
 	}
@@ -353,6 +390,7 @@ func main() {
 		direct:       newTransport(true),
 		tailnet:      newTransport(false),
 		checkNow:     make(chan struct{}, 1),
+		notifier:     desktopNotify,
 	}
 	r.cfg = readSettings(*settingsPath)
 	listen := r.cfg.listen

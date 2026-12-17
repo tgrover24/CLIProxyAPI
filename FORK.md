@@ -37,6 +37,11 @@ claude.ai in a browser or claude-relay's fallback. The reset times are saved in
 `reset-aware.state` in the auth folder, so a restart does not forget them. Each time the chosen account changes, the log says which one and why, for example
 `reset-aware: now using claude-...json (its 5-hour window is running and ends Thu 03:10)`.
 
+`GET /v1/reset-aware/status` (with the normal API key) reports which account served the last
+request, which one the next request goes to and why, and each account's 5-hour and weekly
+windows (used percent and reset time). claude-relay shows it at http://127.0.0.1:8318/ and raises
+a notification when the account changes.
+
 Leave `session-affinity` off. Every request already goes to the same account, so conversations
 keep their prompt cache. With affinity on, a conversation stays on the account it started on:
 if that was the one-time probe of a new account, the whole conversation stays there even

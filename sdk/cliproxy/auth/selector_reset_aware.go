@@ -56,10 +56,11 @@ type ResetAwareSelector struct {
 	loaded     bool
 	remembered map[string]rememberedResets
 	lastPickID string
+	lastServed *ResetAwareServed
 }
 
-// rememberedResets is what the state file keeps for one credential: when its reset times
-// were observed, and the reset headers themselves.
+// rememberedResets is what the state file keeps for one credential: when its windows were
+// observed, and their reset (and utilization) headers.
 type rememberedResets struct {
 	ObservedAt time.Time         `json:"observed_at"`
 	Resets     map[string]string `json:"resets"`
@@ -114,14 +115,8 @@ func (s *ResetAwareSelector) pick(available []*Auth, now time.Time) *Auth {
 		if candidate == nil || executorKeyFromAuth(candidate) != "claude" {
 			continue
 		}
-		// The newest of the live response headers and the remembered or polled reset times wins.
-		observedAt, signals := candidate.Quota.ObservedAt, candidate.Quota.Signals
-		r, known := s.remembered[candidate.ID]
-		if !observedAt.IsZero() && len(signals) > 0 && (!known || observedAt.After(r.ObservedAt)) {
-			changed = s.rememberLocked(candidate.ID, observedAt, signals) || changed
-		} else if known {
-			observedAt, signals = r.ObservedAt, r.Resets
-		}
+		observedAt, signals, observedChange := s.observeLocked(candidate)
+		changed = changed || observedChange
 		rank := newResetAwareRank(candidate, observedAt, signals, now)
 		if best == nil || rank.before(*best) {
 			best = &rank
@@ -138,6 +133,37 @@ func (s *ResetAwareSelector) pick(available []*Auth, now time.Time) *Auth {
 		log.Infof("reset-aware: now using %s (%s)", best.auth.ID, best.reason())
 	}
 	return best.auth
+}
+
+// observeLocked returns the newest known window observation of a Claude credential: its live
+// response headers or the remembered (or polled) reset times, whichever is newer. A newer
+// live observation is remembered; changed reports whether its reset times differ.
+func (s *ResetAwareSelector) observeLocked(auth *Auth) (time.Time, map[string]string, bool) {
+	observedAt, signals := auth.Quota.ObservedAt, auth.Quota.Signals
+	r, known := s.remembered[auth.ID]
+	if !observedAt.IsZero() && len(signals) > 0 && (!known || observedAt.After(r.ObservedAt)) {
+		return observedAt, signals, s.rememberLocked(auth.ID, observedAt, signals)
+	}
+	if known {
+		return r.ObservedAt, r.Resets, false
+	}
+	return observedAt, signals, false
+}
+
+// OnResult records which Claude credential served the last successful request. The manager
+// calls it for every execution result.
+func (s *ResetAwareSelector) OnResult(res Result) {
+	if s == nil || res.AuthID == "" || !res.Success || res.stateOnly || isCountTokensResult(res) ||
+		!strings.EqualFold(strings.TrimSpace(res.Provider), "claude") {
+		return
+	}
+	now := time.Now()
+	if s.nowFunc != nil {
+		now = s.nowFunc()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lastServed = &ResetAwareServed{ID: res.AuthID, Model: res.Model, At: now}
 }
 
 // RecordUsage stores reset times read from the credential's usage endpoint (see
@@ -175,40 +201,48 @@ func UnwrapResetAwareSelector(selector Selector) *ResetAwareSelector {
 
 // ClaudeUsageResets converts a response of Anthropic's OAuth usage endpoint
 // (https://api.anthropic.com/api/oauth/usage) into the reset headers the selector ranks
-// by. A window without resets_at (not running) is left out.
+// by, plus utilization headers (a fraction, as in responses) for the status report. A window
+// without resets_at (not running) has no reset header.
 func ClaudeUsageResets(body []byte) (map[string]string, error) {
+	type window struct {
+		ResetsAt    string   `json:"resets_at"`
+		Utilization *float64 `json:"utilization"`
+	}
 	var usage struct {
-		FiveHour *struct {
-			ResetsAt string `json:"resets_at"`
-		} `json:"five_hour"`
-		SevenDay *struct {
-			ResetsAt string `json:"resets_at"`
-		} `json:"seven_day"`
+		FiveHour *window `json:"five_hour"`
+		SevenDay *window `json:"seven_day"`
 	}
 	if errDecode := json.Unmarshal(body, &usage); errDecode != nil {
 		return nil, fmt.Errorf("decode claude usage: %w", errDecode)
 	}
-	resets := make(map[string]string, 2)
-	add := func(window, raw string) {
-		if t, ok := parseResetTimestamp(raw); ok {
-			resets["anthropic-ratelimit-unified-"+window+"-reset"] = strconv.FormatInt(t.Unix(), 10)
+	resets := make(map[string]string, 4)
+	add := func(name string, w *window) {
+		if w == nil {
+			return
+		}
+		if t, ok := parseResetTimestamp(w.ResetsAt); ok {
+			resets["anthropic-ratelimit-unified-"+name+"-reset"] = strconv.FormatInt(t.Unix(), 10)
+		}
+		if w.Utilization != nil {
+			// The usage endpoint reports percent; response headers report a fraction.
+			resets["anthropic-ratelimit-unified-"+name+"-utilization"] = strconv.FormatFloat(*w.Utilization/100, 'f', -1, 64)
 		}
 	}
-	if usage.FiveHour != nil {
-		add("5h", usage.FiveHour.ResetsAt)
-	}
-	if usage.SevenDay != nil {
-		add("7d", usage.SevenDay.ResetsAt)
-	}
+	add("5h", usage.FiveHour)
+	add("7d", usage.SevenDay)
 	return resets, nil
 }
 
-// resetSignals keeps only the reset headers of a Claude rate-limit snapshot.
-func resetSignals(signals map[string]string) map[string]string {
+// windowSignals keeps the reset headers of a Claude rate-limit snapshot, and with
+// utilization also its utilization headers.
+func windowSignals(signals map[string]string, utilization bool) map[string]string {
 	out := make(map[string]string)
 	for key, value := range signals {
 		lower := strings.ToLower(strings.TrimSpace(key))
-		if strings.HasPrefix(lower, "anthropic-ratelimit-unified-") && strings.HasSuffix(lower, "-reset") {
+		if !strings.HasPrefix(lower, "anthropic-ratelimit-unified-") {
+			continue
+		}
+		if strings.HasSuffix(lower, "-reset") || (utilization && strings.HasSuffix(lower, "-utilization")) {
 			out[lower] = value
 		}
 	}
@@ -219,16 +253,16 @@ func resetSignals(signals map[string]string) map[string]string {
 // them changed (the observation time alone does not count, so the file is rewritten only
 // when a window rolls over).
 func (s *ResetAwareSelector) rememberLocked(id string, observedAt time.Time, signals map[string]string) bool {
-	resets := resetSignals(signals)
-	if len(resets) == 0 {
+	kept := windowSignals(signals, true)
+	if len(windowSignals(kept, false)) == 0 {
 		return false
 	}
 	if s.remembered == nil {
 		s.remembered = make(map[string]rememberedResets)
 	}
 	previous, ok := s.remembered[id]
-	s.remembered[id] = rememberedResets{ObservedAt: observedAt, Resets: resets}
-	return !ok || !maps.Equal(previous.Resets, resets)
+	s.remembered[id] = rememberedResets{ObservedAt: observedAt, Resets: kept}
+	return !ok || !maps.Equal(windowSignals(previous.Resets, false), windowSignals(kept, false))
 }
 
 func (s *ResetAwareSelector) loadLocked() {

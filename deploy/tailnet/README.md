@@ -48,7 +48,7 @@ proxy address (`https://cliproxy.<your-tailnet>.ts.net`) and the API key from `s
 | What | Command |
 |---|---|
 | See logs | `docker compose logs -f cliproxy` |
-| See which account is in use | `docker compose logs cliproxy \| grep "reset-aware: now using"` |
+| See which account is in use | On a laptop with claude-relay: http://127.0.0.1:8318/. On the server: `docker compose logs cliproxy \| grep "reset-aware: now using"` |
 | Restart | `docker compose restart` |
 | Stop | `docker compose down` |
 | Update | `git pull && docker compose pull && docker compose up -d` |

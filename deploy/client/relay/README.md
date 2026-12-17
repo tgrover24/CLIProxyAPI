@@ -22,7 +22,7 @@ On the laptop, in PowerShell:
 
 ```powershell
 $f = "$env:TEMP\install-relay.ps1"
-Invoke-WebRequest https://github.com/tgrover24/CLIProxyAPI/releases/download/claude-relay-v1.0.0/install-relay.ps1 -OutFile $f -UseBasicParsing
+Invoke-WebRequest https://github.com/tgrover24/CLIProxyAPI/releases/download/claude-relay-v1.1.0/install-relay.ps1 -OutFile $f -UseBasicParsing
 powershell -ExecutionPolicy Bypass -File $f
 ```
 
@@ -41,11 +41,26 @@ Then start a new T3 Code thread. Run the same commands again to update.
 The laptop must be signed in to Claude Code with a claude.ai account for the fallback to work
 (`claude auth status` shows `"authMethod": "claude.ai"`; T3 Code signs you in the same way).
 
-## Check what it is doing
+## See which account is answering
 
-Open http://127.0.0.1:8318/relay/status in a browser: it shows where messages are going now, why
-the proxy is considered down, and request counts. The log is
-`%LOCALAPPDATA%\claude-relay\relay.log` (switches between proxy and direct, and errors).
+Open **http://127.0.0.1:8318/** in a browser (bookmark it, or keep it in a pinned tab). It shows:
+
+- which account answered the last request, or that the relay is on this laptop's claude.ai login
+  because the proxy is not reachable (the tab title says the same, so a pinned tab is enough);
+- which account the next request goes to, and why;
+- each account's 5-hour and weekly windows: how much is used and when each resets, and whether an
+  account is cooling down at a limit.
+
+The page updates every 5 seconds. A Windows notification also appears when the account answering
+requests changes, and when the relay falls back to the claude.ai login or goes back to the proxy.
+To turn the notifications off, add `RELAY_NOTIFY=off` to `~/.cliproxy`.
+
+The accounts need a proxy with `routing.strategy: reset-aware` (this fork); with another proxy
+the page shows only whether messages go through the proxy.
+
+http://127.0.0.1:8318/relay/status gives the same in plain text. The log is
+`%LOCALAPPDATA%\claude-relay\relay.log` (switches between proxy and direct, account changes, and
+errors).
 
 ## Uninstall
 
@@ -67,6 +82,6 @@ Run `uninstall-relay.ps1` from the same release. It removes the relay, the login
 ## Build
 
 ```sh
-GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=1.0.0" -o claude-relay-windows-amd64.exe .
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=1.1.0" -o claude-relay-windows-amd64.exe .
 go test ./...
 ```

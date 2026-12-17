@@ -436,8 +436,11 @@ func TestClaudeUsageResets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, running := idle["anthropic-ratelimit-unified-5h-reset"]; running || len(idle) != 1 {
+	if _, running := idle["anthropic-ratelimit-unified-5h-reset"]; running || len(windowSignals(idle, false)) != 1 {
 		t.Fatalf("idle resets = %v, want only the weekly reset", idle)
+	}
+	if resets["anthropic-ratelimit-unified-5h-utilization"] != "0.56" || resets["anthropic-ratelimit-unified-7d-utilization"] != "0.29" {
+		t.Fatalf("utilization = %v, want fractions 0.56 and 0.29", resets)
 	}
 	if _, err := ClaudeUsageResets([]byte("not json")); err == nil {
 		t.Fatalf("want an error for a broken body")

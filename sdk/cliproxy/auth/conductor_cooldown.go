@@ -3314,6 +3314,12 @@ func (m *Manager) updateSessionAffinity(result Result) {
 	}); ok && affinity != nil {
 		affinity.OnResult(result)
 	}
+	// A reset-aware selector wrapped by session affinity also tracks which account served.
+	if _, wrapped := sel.(*SessionAffinitySelector); wrapped {
+		if resetAware := UnwrapResetAwareSelector(sel); resetAware != nil {
+			resetAware.OnResult(result)
+		}
+	}
 }
 
 func (m *Manager) recordExecutionResult(ctx context.Context, result Result, auth *Auth, ephemeral bool) {

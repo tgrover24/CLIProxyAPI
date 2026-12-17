@@ -96,6 +96,7 @@ func (s *Server) setupRoutes() {
 		v1.POST("/alpha/search", s.codexAlphaSearch)
 		v1.POST("/live", s.codexLiveHandler.Handle)
 		v1.GET("/live/:call_id", s.codexLiveHandler.HandleSideband)
+		v1.GET("/reset-aware/status", s.resetAwareStatus)
 	}
 
 	s.engine.GET("/v1/tunnel", s.handleWebsocketTunnel)

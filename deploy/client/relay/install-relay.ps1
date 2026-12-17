@@ -11,7 +11,7 @@ param(
     [string]$Exe
 )
 $ErrorActionPreference = 'Stop'
-$release = 'https://github.com/tgrover24/CLIProxyAPI/releases/download/claude-relay-v1.0.0'
+$release = 'https://github.com/tgrover24/CLIProxyAPI/releases/download/claude-relay-v1.1.0'
 $dir = Join-Path $env:LOCALAPPDATA 'Programs\claude-relay'
 $target = Join-Path $dir 'claude-relay.exe'
 $settingsFile = Join-Path $HOME '.cliproxy'
