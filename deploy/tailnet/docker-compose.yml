@@ -1,5 +1,8 @@
 # CLIProxyAPI (reset-aware fork) on a server, reachable only over your tailnet.
-# First time: ./setup.sh, put your Tailscale auth key in .env, then: docker compose up -d --build
+# First time: sh setup.sh, put your Tailscale auth key in .env, then: docker compose up -d
+# To build the image from this checkout instead of pulling it, add
+#   -f docker-compose.yml -f docker-compose.build.yml
+# to every docker compose command.
 # The proxy gets its own tailnet name: https://<TS_HOSTNAME>.<your-tailnet>.ts.net
 services:
   tailscale:
@@ -15,10 +18,7 @@ services:
     restart: unless-stopped
 
   cliproxy:
-    build:
-      context: ../..
-      dockerfile: Dockerfile
-    image: cliproxyapi-reset-aware:local
+    image: ${CLIPROXY_IMAGE:-tgrover24/cliproxyapi:latest}
     # Shares the tailscale container's network, so nothing is published on the server's
     # own interfaces. Tailscale Serve reaches the proxy on 127.0.0.1:8317.
     network_mode: service:tailscale

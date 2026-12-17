@@ -16,9 +16,10 @@ server does not need Tailscale installed.
    This makes `config.yaml` with two new keys, and saves them in `secrets.txt`.
 2. Make a Tailscale auth key at https://login.tailscale.com/admin/settings/keys and put it in
    `.env` after `TS_AUTHKEY=`. Set `TZ` to your time zone while you are there.
-3. Build and start (the first build takes a few minutes):
+3. Start it. This pulls the image from Docker Hub (`tgrover24/cliproxyapi`, built for amd64
+   and arm64):
    ```sh
-   docker compose up -d --build
+   docker compose up -d
    ```
 4. Open `https://cliproxy.<your-tailnet>.ts.net/management.html` from any tailnet device and log
    in with the management key from `secrets.txt`. The first page load can take a minute while
@@ -54,7 +55,8 @@ In `~/.claude/settings.json` on each machine (use the API key from `secrets.txt`
 | See logs | `docker compose logs -f cliproxy` |
 | Restart | `docker compose restart` |
 | Stop | `docker compose down` |
-| Update | `git pull && docker compose up -d --build` |
+| Update | `git pull && docker compose pull && docker compose up -d` |
+| Build from source instead | `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build` |
 
 ## What is kept on the server
 

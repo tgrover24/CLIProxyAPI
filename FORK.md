@@ -34,6 +34,21 @@ go test ./sdk/cliproxy/... ./internal/api/handlers/management/
 CGO_ENABLED=0 go build -o cli-proxy-api.exe ./cmd/server
 ```
 
+## Publishing the Docker image
+
+The image is on Docker Hub as `tgrover24/cliproxyapi` (amd64 and arm64). After a rebase or a
+change, from the repository root:
+
+```bash
+docker login -u tgrover24
+C=$(git rev-parse --short HEAD); B=$(git describe --tags --abbrev=0)
+docker buildx build --platform linux/amd64,linux/arm64 \
+  --build-arg VERSION="$B-reset-aware" --build-arg COMMIT="$C" \
+  --build-arg BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  -t tgrover24/cliproxyapi:latest -t tgrover24/cliproxyapi:reset-aware \
+  -t tgrover24/cliproxyapi:"$B-reset-aware" -t tgrover24/cliproxyapi:sha-"$C" --push .
+```
+
 ## Running on a server
 
 `deploy/tailnet/` runs the proxy in Docker with a Tailscale container in front, so it is

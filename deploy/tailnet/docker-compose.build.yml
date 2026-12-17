@@ -1,0 +1,8 @@
+# Build the proxy image from this checkout instead of pulling it from Docker Hub:
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+services:
+  cliproxy:
+    image: cliproxyapi-reset-aware:local
+    build:
+      context: ../..
+      dockerfile: Dockerfile
