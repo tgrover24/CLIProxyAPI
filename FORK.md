@@ -30,6 +30,10 @@ Reset times come from the `anthropic-ratelimit-unified-5h-reset` and `-7d-reset`
 each account's last response. When an account hits a limit it goes into cooldown and traffic
 moves to the next account by itself.
 
+The reset times are also saved in `reset-aware.state` in the auth folder, so a restart does not
+forget them. Each time the chosen account changes, the log says which one and why, for example
+`reset-aware: now using claude-...json (its 5-hour window is running and ends Thu 03:10)`.
+
 Leave `session-affinity` off. Every request already goes to the same account, so conversations
 keep their prompt cache. With affinity on, a conversation stays on the account it started on:
 if that was the one-time probe of a new account, the whole conversation stays there even

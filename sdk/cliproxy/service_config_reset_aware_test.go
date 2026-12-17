@@ -1,6 +1,7 @@
 package cliproxy
 
 import (
+	"path/filepath"
 	"testing"
 
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
@@ -27,5 +28,23 @@ func TestResetAwareRoutingSelectorWithSessionAffinity(t *testing.T) {
 	})
 	if _, ok := newRoutingSelector(state).(*coreauth.SessionAffinitySelector); !ok {
 		t.Fatalf("selector type = %T, want *auth.SessionAffinitySelector wrapping reset-aware", newRoutingSelector(state))
+	}
+}
+
+func TestResetAwareRoutingSelectorKeepsStateInAuthDir(t *testing.T) {
+	dir := t.TempDir()
+	state := normalizedRoutingRuntimeState(&internalconfig.Config{
+		AuthDir: dir,
+		Routing: internalconfig.RoutingConfig{Strategy: "reset-aware"},
+	})
+	if state.resetStateDir != filepath.Clean(dir) {
+		t.Fatalf("resetStateDir = %q, want %q", state.resetStateDir, dir)
+	}
+	other := normalizedRoutingRuntimeState(&internalconfig.Config{
+		AuthDir: filepath.Join(dir, "other"),
+		Routing: internalconfig.RoutingConfig{Strategy: "reset-aware"},
+	})
+	if state.equal(other) {
+		t.Fatalf("a different auth dir must rebuild the selector")
 	}
 }

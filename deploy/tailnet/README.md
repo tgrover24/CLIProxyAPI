@@ -48,6 +48,7 @@ proxy address (`https://cliproxy.<your-tailnet>.ts.net`) and the API key from `s
 | What | Command |
 |---|---|
 | See logs | `docker compose logs -f cliproxy` |
+| See which account is in use | `docker compose logs cliproxy \| grep "reset-aware: now using"` |
 | Restart | `docker compose restart` |
 | Stop | `docker compose down` |
 | Update | `git pull && docker compose pull && docker compose up -d` |
@@ -59,7 +60,7 @@ proxy address (`https://cliproxy.<your-tailnet>.ts.net`) and the API key from `s
 |---|---|---|
 | `config.yaml` | Settings and the hashed management key | Yes |
 | `secrets.txt` | The two keys in plain text | Keep it private |
-| `auths/` | Your Claude account logins | Yes, and keep it private |
+| `auths/` | Your Claude account logins, and `reset-aware.state` (each account's last known reset times) | Yes, and keep it private |
 | `tailscale-state/` | The tailnet login of the `cliproxy` machine | Optional |
 | `.env` | Tailscale auth key, machine name, time zone | Optional |
 

@@ -8,6 +8,7 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/watcher/synthesizer"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
@@ -63,10 +64,13 @@ type routingRuntimeState struct {
 	sessionAffinitySubagents      bool
 	sessionAffinityRebindOn       string
 	sessionAffinityRebindOnModels []string
+	// resetStateDir is where the reset-aware strategy keeps reset times across restarts.
+	resetStateDir string
 }
 
 func (s routingRuntimeState) sameSelectorConfigExceptRebindOnModels(other routingRuntimeState) bool {
 	return s.strategy == other.strategy &&
+		s.resetStateDir == other.resetStateDir &&
 		s.sessionAffinity == other.sessionAffinity &&
 		s.sessionAffinityTTL == other.sessionAffinityTTL &&
 		s.sessionAffinitySubagents == other.sessionAffinitySubagents &&
@@ -96,6 +100,9 @@ func normalizedRoutingRuntimeState(cfg *config.Config) routingRuntimeState {
 		state.strategy = "fill-first"
 	case "reset-aware", "resetaware", "soonest-reset":
 		state.strategy = "reset-aware"
+		if dir, errDir := util.ResolveAuthDir(cfg.AuthDir); errDir == nil {
+			state.resetStateDir = dir
+		}
 	}
 	state.sessionAffinity = cfg.Routing.SessionAffinity
 	if ttl := strings.TrimSpace(cfg.Routing.SessionAffinityTTL); ttl != "" {
@@ -137,7 +144,7 @@ func newRoutingSelectorWithExisting(state routingRuntimeState, existing coreauth
 	case "fill-first":
 		selector = &coreauth.FillFirstSelector{}
 	case "reset-aware":
-		selector = &coreauth.ResetAwareSelector{}
+		selector = coreauth.NewResetAwareSelector(state.resetStateDir)
 	default:
 		selector = &coreauth.RoundRobinSelector{}
 	}

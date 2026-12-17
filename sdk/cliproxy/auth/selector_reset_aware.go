@@ -2,12 +2,19 @@ package auth
 
 import (
 	"context"
+	"fmt"
+	"maps"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/MoeForge/moego/json"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
+	log "github.com/sirupsen/logrus"
 )
 
 // claudeWeeklyWindow is the length of Claude's 7-day usage window. It is used to roll a
@@ -34,10 +41,45 @@ const claudeWeeklyWindow = 7 * 24 * time.Hour
 // anthropic-ratelimit-unified-5h-reset and -7d-reset headers that the proxy records from
 // every Claude response (Auth.Quota.Signals). A credential at its limit is in cooldown and
 // not eligible, so traffic moves on by itself and comes back when the cooldown ends.
+//
+// The proxy keeps those headers in memory only. With a state path, the selector also keeps
+// the last reset times of each Claude credential in a small file, so a restart does not
+// forget them. Each change of the chosen Claude credential is logged with its reason.
 type ResetAwareSelector struct {
 	fallback RoundRobinSelector
 	// nowFunc is replaced in tests; nil means time.Now.
 	nowFunc func() time.Time
+	// statePath is the file that keeps reset times across restarts; empty keeps them in memory.
+	statePath string
+
+	mu         sync.Mutex
+	loaded     bool
+	remembered map[string]rememberedResets
+	lastPickID string
+}
+
+// rememberedResets is what the state file keeps for one credential: when its reset times
+// were observed, and the reset headers themselves.
+type rememberedResets struct {
+	ObservedAt time.Time         `json:"observed_at"`
+	Resets     map[string]string `json:"resets"`
+}
+
+// resetAwareStateFile is the state file name. It is kept in the auth directory and does not
+// end in .json, so the auth watcher does not take it for a credential.
+const resetAwareStateFile = "reset-aware.state"
+
+// forgetResetsAfter drops remembered reset times this old: both windows have rolled by then.
+const forgetResetsAfter = 8 * 24 * time.Hour
+
+// NewResetAwareSelector returns a reset-aware selector that keeps reset times in
+// <stateDir>/reset-aware.state. An empty stateDir keeps them in memory only.
+func NewResetAwareSelector(stateDir string) *ResetAwareSelector {
+	s := &ResetAwareSelector{}
+	if strings.TrimSpace(stateDir) != "" {
+		s.statePath = filepath.Join(stateDir, resetAwareStateFile)
+	}
+	return s
 }
 
 // Pick implements Selector.
@@ -54,10 +96,132 @@ func (s *ResetAwareSelector) Pick(ctx context.Context, provider, model string, o
 		return nil, err
 	}
 	available = preferCodexWebsocketAuths(ctx, provider, available)
-	if picked := pickResetAware(available, now); picked != nil {
+	if picked := s.pick(available, now); picked != nil {
 		return picked, nil
 	}
 	return s.fallback.Pick(ctx, provider, model, opts, auths)
+}
+
+// pick ranks the Claude candidates, filling in remembered reset times for credentials that
+// have not answered since the last restart, and records what it learns.
+func (s *ResetAwareSelector) pick(available []*Auth, now time.Time) *Auth {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.loadLocked()
+	changed := false
+	var best *resetAwareRank
+	for _, candidate := range available {
+		if candidate == nil || executorKeyFromAuth(candidate) != "claude" {
+			continue
+		}
+		observedAt, signals := candidate.Quota.ObservedAt, candidate.Quota.Signals
+		if !observedAt.IsZero() && len(signals) > 0 {
+			changed = s.rememberLocked(candidate.ID, observedAt, signals) || changed
+		} else if r, ok := s.remembered[candidate.ID]; ok {
+			observedAt, signals = r.ObservedAt, r.Resets
+		}
+		rank := newResetAwareRank(candidate, observedAt, signals, now)
+		if best == nil || rank.before(*best) {
+			best = &rank
+		}
+	}
+	if changed {
+		s.saveLocked(now)
+	}
+	if best == nil {
+		return nil
+	}
+	if best.auth.ID != s.lastPickID {
+		s.lastPickID = best.auth.ID
+		log.Infof("reset-aware: now using %s (%s)", best.auth.ID, best.reason())
+	}
+	return best.auth
+}
+
+// resetSignals keeps only the reset headers of a Claude rate-limit snapshot.
+func resetSignals(signals map[string]string) map[string]string {
+	out := make(map[string]string)
+	for key, value := range signals {
+		lower := strings.ToLower(strings.TrimSpace(key))
+		if strings.HasPrefix(lower, "anthropic-ratelimit-unified-") && strings.HasSuffix(lower, "-reset") {
+			out[lower] = value
+		}
+	}
+	return out
+}
+
+// rememberLocked stores the reset times of a fresh observation and reports whether any of
+// them changed (the observation time alone does not count, so the file is rewritten only
+// when a window rolls over).
+func (s *ResetAwareSelector) rememberLocked(id string, observedAt time.Time, signals map[string]string) bool {
+	resets := resetSignals(signals)
+	if len(resets) == 0 {
+		return false
+	}
+	if s.remembered == nil {
+		s.remembered = make(map[string]rememberedResets)
+	}
+	previous, ok := s.remembered[id]
+	s.remembered[id] = rememberedResets{ObservedAt: observedAt, Resets: resets}
+	return !ok || !maps.Equal(previous.Resets, resets)
+}
+
+func (s *ResetAwareSelector) loadLocked() {
+	if s.loaded {
+		return
+	}
+	s.loaded = true
+	if s.statePath == "" {
+		return
+	}
+	raw, errRead := os.ReadFile(s.statePath)
+	if errRead != nil {
+		if !os.IsNotExist(errRead) {
+			log.Warnf("reset-aware: cannot read %s: %v", s.statePath, errRead)
+		}
+		return
+	}
+	var stored map[string]rememberedResets
+	if errDecode := json.Unmarshal(raw, &stored); errDecode != nil {
+		log.Warnf("reset-aware: ignoring unreadable %s: %v", s.statePath, errDecode)
+		return
+	}
+	if s.remembered == nil {
+		s.remembered = make(map[string]rememberedResets, len(stored))
+	}
+	for id, r := range stored {
+		if _, known := s.remembered[id]; !known && len(r.Resets) > 0 {
+			s.remembered[id] = r
+		}
+	}
+	log.Infof("reset-aware: loaded reset times of %d credential(s) from %s", len(stored), s.statePath)
+}
+
+// saveLocked writes the remembered reset times atomically. Failures are logged and leave
+// routing unaffected.
+func (s *ResetAwareSelector) saveLocked(now time.Time) {
+	if s.statePath == "" {
+		return
+	}
+	for id, r := range s.remembered {
+		if now.Sub(r.ObservedAt) > forgetResetsAfter {
+			delete(s.remembered, id)
+		}
+	}
+	raw, errEncode := json.Marshal(s.remembered)
+	if errEncode != nil {
+		log.Warnf("reset-aware: cannot encode reset times: %v", errEncode)
+		return
+	}
+	tmp := s.statePath + ".tmp"
+	if errWrite := os.WriteFile(tmp, raw, 0o600); errWrite != nil {
+		log.Warnf("reset-aware: cannot write %s: %v", tmp, errWrite)
+		return
+	}
+	if errRename := os.Rename(tmp, s.statePath); errRename != nil {
+		log.Warnf("reset-aware: cannot replace %s: %v", s.statePath, errRename)
+		_ = os.Remove(tmp)
+	}
 }
 
 // resetAwareRank is what pickResetAware knows about one Claude credential.
@@ -72,10 +236,9 @@ type resetAwareRank struct {
 	weeklyReset time.Time
 }
 
-func newResetAwareRank(auth *Auth, now time.Time) resetAwareRank {
+func newResetAwareRank(auth *Auth, observedAt time.Time, signals map[string]string, now time.Time) resetAwareRank {
 	rank := resetAwareRank{auth: auth}
-	signals := auth.Quota.Signals
-	rank.observed = !auth.Quota.ObservedAt.IsZero() && len(signals) > 0
+	rank.observed = !observedAt.IsZero() && len(signals) > 0
 	if !rank.observed {
 		return rank
 	}
@@ -110,23 +273,19 @@ func (a resetAwareRank) before(b resetAwareRank) bool {
 	return a.auth.ID < b.auth.ID
 }
 
-// pickResetAware returns the preferred Claude credential, or nil when there is none (the
-// caller then falls back to round-robin).
-func pickResetAware(available []*Auth, now time.Time) *Auth {
-	var best *resetAwareRank
-	for _, candidate := range available {
-		if candidate == nil || executorKeyFromAuth(candidate) != "claude" {
-			continue
-		}
-		rank := newResetAwareRank(candidate, now)
-		if best == nil || rank.before(*best) {
-			best = &rank
-		}
+// reason explains in plain words why this credential was chosen, for the log.
+func (a resetAwareRank) reason() string {
+	const layout = "Mon 15:04"
+	switch {
+	case a.running:
+		return fmt.Sprintf("its 5-hour window is running and ends %s", a.fiveHourReset.Local().Format(layout))
+	case !a.observed:
+		return "no reset times known yet; this request learns them"
+	case a.weeklyKnown:
+		return fmt.Sprintf("starting a new 5-hour window; its weekly limit resets %s, soonest of the idle accounts", a.weeklyReset.Local().Format(layout))
+	default:
+		return "starting a new 5-hour window"
 	}
-	if best == nil {
-		return nil
-	}
-	return best.auth
 }
 
 // claudeWindowResetAt reads the raw reset time of one named window ("5h", "7d", ...) from an

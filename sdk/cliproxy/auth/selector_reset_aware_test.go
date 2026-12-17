@@ -2,7 +2,10 @@ package auth
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -324,5 +327,93 @@ func TestResetAwareSelectorPick_HandOverKeepsWorkContinuous(t *testing.T) {
 	work.ModelStates = nil
 	if got := pickWithResetAware(t, at1430, model, work, personal); got.ID != "b-personal" {
 		t.Fatalf("14:30 Pick() = %q, want b-personal", got.ID)
+	}
+}
+
+func TestResetAwareSelector_RemembersResetsAcrossRestart(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 16, 22, 50, 0, 0, time.UTC)
+	observed := now.Add(-10 * time.Minute)
+	// Before the restart both accounts have answered: personal's window ends first.
+	work := claudeAuthWithWindows("a-work", observed, now.Add(4*time.Hour), now.Add(11*time.Hour))
+	personal := claudeAuthWithWindows("b-personal", observed, now.Add(2*time.Hour), now.Add(59*time.Hour))
+	before := NewResetAwareSelector(dir)
+	before.nowFunc = func() time.Time { return now }
+	if got := before.pick([]*Auth{work, personal}, now); got == nil || got.ID != "b-personal" {
+		t.Fatalf("before restart Pick() = %v, want b-personal", got)
+	}
+	if !strings.HasSuffix(before.statePath, ".state") {
+		t.Fatalf("state file %q must not end in .json (the auth watcher would load it)", before.statePath)
+	}
+
+	// After the restart the proxy has no observations; the selector reads them back.
+	after := NewResetAwareSelector(dir)
+	freshWork := &Auth{ID: "a-work", Provider: "claude"}
+	freshPersonal := &Auth{ID: "b-personal", Provider: "claude"}
+	if got := after.pick([]*Auth{freshWork, freshPersonal}, now.Add(time.Minute)); got == nil || got.ID != "b-personal" {
+		t.Fatalf("after restart Pick() = %v, want b-personal (remembered running window)", got)
+	}
+}
+
+func TestResetAwareSelector_WithoutStateDirForgets(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 16, 22, 50, 0, 0, time.UTC)
+	personal := claudeAuthWithWindows("b-personal", now, now.Add(2*time.Hour), now.Add(59*time.Hour))
+	NewResetAwareSelector("").pick([]*Auth{personal}, now)
+
+	after := NewResetAwareSelector("")
+	got := after.pick([]*Auth{{ID: "a-work", Provider: "claude"}, {ID: "b-personal", Provider: "claude"}}, now)
+	if got == nil || got.ID != "a-work" {
+		t.Fatalf("Pick() = %v, want a-work (nothing remembered, lowest ID probed)", got)
+	}
+}
+
+func TestResetAwareSelector_IgnoresCorruptStateFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, resetAwareStateFile), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 16, 22, 50, 0, 0, time.UTC)
+	got := NewResetAwareSelector(dir).pick([]*Auth{{ID: "a-work", Provider: "claude"}}, now)
+	if got == nil || got.ID != "a-work" {
+		t.Fatalf("Pick() = %v, want a-work", got)
+	}
+}
+
+func TestResetAwareSelector_RewritesOnlyWhenResetsChange(t *testing.T) {
+	t.Parallel()
+	s := NewResetAwareSelector("")
+	now := time.Date(2026, 12, 16, 22, 50, 0, 0, time.UTC)
+	auth := claudeAuthWithWindows("a", now, now.Add(time.Hour), now.Add(24*time.Hour))
+	if !s.rememberLocked(auth.ID, now, auth.Quota.Signals) {
+		t.Fatalf("first observation should count as a change")
+	}
+	auth.Quota.Signals["Anthropic-Ratelimit-Unified-5h-Utilization"] = "0.9"
+	if s.rememberLocked(auth.ID, now.Add(time.Minute), auth.Quota.Signals) {
+		t.Fatalf("same reset times with new usage should not rewrite the file")
+	}
+	auth.Quota.Signals["Anthropic-Ratelimit-Unified-5h-Reset"] = strconv.FormatInt(now.Add(6*time.Hour).Unix(), 10)
+	if !s.rememberLocked(auth.ID, now.Add(5*time.Hour), auth.Quota.Signals) {
+		t.Fatalf("a new 5-hour window should count as a change")
+	}
+}
+
+func TestResetAwareSelector_ForgetsStaleEntries(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	old := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	now := old.Add(9 * 24 * time.Hour)
+	s := NewResetAwareSelector(dir)
+	s.pick([]*Auth{claudeAuthWithWindows("a-old", old, old.Add(time.Hour), old.Add(24*time.Hour))}, old)
+	s.pick([]*Auth{claudeAuthWithWindows("b-new", now, now.Add(time.Hour), now.Add(24*time.Hour))}, now)
+
+	raw, err := os.ReadFile(filepath.Join(dir, resetAwareStateFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "a-old") || !strings.Contains(string(raw), "b-new") {
+		t.Fatalf("state file = %s, want only b-new", raw)
 	}
 }
