@@ -37,8 +37,9 @@ The proxy picks them up without a restart.
 
 ## Point Claude Code at it
 
-Use the launcher in [`../client`](../client/README.md) on each machine: `claude` then uses the
-proxy while it is healthy and falls back to your own claude.ai login when it is not. Put the
+Install [claude-relay](../client/relay/README.md) on each laptop: T3 Code and other Claude Code
+apps then use the proxy while it is reachable and fall back to your own claude.ai login when it
+is not. Put the
 proxy address (`https://cliproxy.<your-tailnet>.ts.net`) and the API key from `secrets.txt` in
 `~/.cliproxy`.
 

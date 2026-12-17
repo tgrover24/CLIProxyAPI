@@ -1,5 +1,9 @@
 # Claude Code launcher with fallback
 
+> Using T3 Code, the desktop app or an IDE extension? Use [claude-relay](relay/README.md)
+> instead: it works for every app and also switches in the middle of a session. These
+> launchers only cover typing `claude` in a terminal.
+
 With these, typing `claude` in a terminal checks the proxy first (3 seconds at most):
 
 - Proxy healthy (reachable and at least one Claude account signed in): Claude Code runs through

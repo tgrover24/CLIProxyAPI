@@ -37,7 +37,14 @@ after a sooner-resetting account is known.
 
 Code: `sdk/cliproxy/auth/selector_reset_aware.go`, tests next to it.
 
-## Claude Code launcher with fallback
+## claude-relay: proxy when reachable, claude.ai login when not
+
+`deploy/client/relay/` is a small program for each laptop that T3 Code and other Claude Code
+apps point at. It sends messages to the proxy while it is reachable and straight to Anthropic on
+the laptop's own claude.ai login when it is not, switching per request. See
+[deploy/client/relay/README.md](deploy/client/relay/README.md).
+
+## Claude Code launcher with fallback (terminal only)
 
 `deploy/client/` has a `claude` launcher for PowerShell and bash/zsh: it uses the proxy while
 it is healthy and your own claude.ai login when it is not. See
