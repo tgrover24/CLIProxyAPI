@@ -78,7 +78,7 @@ change, from the repository root:
 
 ```bash
 docker login -u tgrover24
-C=$(git rev-parse --short HEAD); B=$(git describe --tags --abbrev=0)
+C=$(git rev-parse --short HEAD); B=$(git describe --tags --abbrev=0 --match 'v[0-9]*')
 docker buildx build --platform linux/amd64,linux/arm64 \
   --build-arg VERSION="$B-reset-aware" --build-arg COMMIT="$C" \
   --build-arg BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
