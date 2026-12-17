@@ -1,0 +1,32 @@
+# Runtime config for the tailnet Docker deployment. setup.sh copies this to config.yaml
+# and fills in the two keys. Full reference: ../../config.example.yaml
+config-version: 8
+
+server:
+  # Loopback inside the shared tailscale network. Tailnet access goes through Tailscale Serve.
+  host: "127.0.0.1"
+  port: 8317
+
+management:
+  # Serve forwards requests from 127.0.0.1, so remote management stays off.
+  allow-remote: false
+  # Hashed on first start. The plaintext copy is in secrets.txt.
+  secret-key: "__MANAGEMENT_KEY__"
+  disable-control-panel: false
+  panel-github-repository: "https://github.com/router-for-me/Cli-Proxy-API-Management-Center"
+
+access:
+  api-keys:
+    - "__API_KEY__"
+
+routing:
+  # Fork feature: send traffic to the Claude account whose weekly window resets soonest.
+  strategy: "reset-aware"
+  # Keep a conversation on one account (prompt cache); fail over when it is rate-limited.
+  session-affinity: true
+  session-affinity-ttl: "1h"
+  session-affinity-rebind-on: "any"
+
+oauth:
+  # Mounted from ./auths on the server.
+  auth-dir: "/root/.cli-proxy-api"

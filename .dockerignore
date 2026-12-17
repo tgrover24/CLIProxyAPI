@@ -39,3 +39,6 @@ bin
 .bmad
 _bmad
 _bmad-output
+
+# Deployment kits hold server secrets (config.yaml, auths, .env); never send them to the build
+deploy

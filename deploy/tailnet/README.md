@@ -1,0 +1,77 @@
+# Run on a server, reachable over your tailnet
+
+This runs the proxy in Docker on any Linux server with Docker and Docker Compose. A small
+Tailscale container next to it gives it its own tailnet name with HTTPS, for example
+`https://cliproxy.your-tailnet.ts.net`. Nothing is opened on the server's own network, and the
+server does not need Tailscale installed.
+
+## First start
+
+1. On the server, get the code:
+   ```sh
+   git clone -b reset-aware-routing https://github.com/tgrover24/CLIProxyAPI.git
+   cd CLIProxyAPI/deploy/tailnet
+   sh setup.sh
+   ```
+   This makes `config.yaml` with two new keys, and saves them in `secrets.txt`.
+2. Make a Tailscale auth key at https://login.tailscale.com/admin/settings/keys and put it in
+   `.env` after `TS_AUTHKEY=`. Set `TZ` to your time zone while you are there.
+3. Build and start (the first build takes a few minutes):
+   ```sh
+   docker compose up -d --build
+   ```
+4. Open `https://cliproxy.<your-tailnet>.ts.net/management.html` from any tailnet device and log
+   in with the management key from `secrets.txt`. The first page load can take a minute while
+   Tailscale gets the HTTPS certificate.
+
+## Add your Claude accounts
+
+In the panel, open **OAuth Login** and start a Claude login. Open the link in a private browser
+window and sign in. Claude then sends you to a `localhost` page that will not load: copy that
+page's full address from the address bar, paste it back into the panel, and submit. Do this once
+per account, in a fresh private window each time so you do not sign in to the same account twice.
+
+To move accounts you already signed in to elsewhere, copy their `.json` files into `auths/`.
+The proxy picks them up without a restart.
+
+## Point Claude Code at it
+
+In `~/.claude/settings.json` on each machine (use the API key from `secrets.txt`):
+
+```json
+{
+  "env": {
+    "ANTHROPIC_BASE_URL": "https://cliproxy.<your-tailnet>.ts.net",
+    "ANTHROPIC_AUTH_TOKEN": "sk-cpa-..."
+  }
+}
+```
+
+## Everyday commands
+
+| What | Command |
+|---|---|
+| See logs | `docker compose logs -f cliproxy` |
+| Restart | `docker compose restart` |
+| Stop | `docker compose down` |
+| Update | `git pull && docker compose up -d --build` |
+
+## What is kept on the server
+
+| Path | Holds | Back it up? |
+|---|---|---|
+| `config.yaml` | Settings and the hashed management key | Yes |
+| `secrets.txt` | The two keys in plain text | Keep it private |
+| `auths/` | Your Claude account logins | Yes, and keep it private |
+| `tailscale-state/` | The tailnet login of the `cliproxy` machine | Optional |
+| `.env` | Tailscale auth key, machine name, time zone | Optional |
+
+None of these are committed to git (see `.gitignore`).
+
+## Limits
+
+- The Tailscale auth key is only used on the first start. If you delete `tailscale-state/`, you
+  need a new key.
+- Your tailnet needs HTTPS certificates turned on (Admin console, DNS, HTTPS Certificates).
+- The Tailscale container runs in userspace mode, which is enough for Serve. It cannot reach
+  other tailnet machines on the proxy's behalf, and it does not need to.

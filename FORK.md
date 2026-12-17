@@ -33,3 +33,8 @@ git rebase upstream/main      # on branch reset-aware-routing
 go test ./sdk/cliproxy/... ./internal/api/handlers/management/
 CGO_ENABLED=0 go build -o cli-proxy-api.exe ./cmd/server
 ```
+
+## Running on a server
+
+`deploy/tailnet/` runs the proxy in Docker with a Tailscale container in front, so it is
+reachable only over your tailnet. See [deploy/tailnet/README.md](deploy/tailnet/README.md).

@@ -1,0 +1,6 @@
+.env
+config.yaml
+secrets.txt
+auths/
+logs/
+tailscale-state/
