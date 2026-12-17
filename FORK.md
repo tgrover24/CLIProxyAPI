@@ -9,10 +9,10 @@ management panel, is upstream.
 ```yaml
 routing:
   strategy: "reset-aware"
-  session-affinity: true
+  session-affinity: false
 ```
 
-Each new request (or new session, with `session-affinity`) goes to the Claude account whose
+Each request goes to the Claude account whose
 weekly (7-day) usage window resets soonest, so allowance that is about to expire is used
 first. In order of preference, among accounts that are not disabled or rate-limited and are in
 the highest priority tier:
@@ -23,7 +23,14 @@ the highest priority tier:
 3. Round-robin, for accounts with no Claude reset data (other providers).
 
 When the chosen account is rate-limited it goes into cooldown and traffic moves to the next
-account by itself. Code: `sdk/cliproxy/auth/selector_reset_aware.go`, tests next to it.
+account by itself.
+
+Leave `session-affinity` off. Every request already goes to the same account, so conversations
+keep their prompt cache. With affinity on, a conversation stays on the account it started on:
+if that was the one-time probe of a new account, the whole conversation stays there even
+after a sooner-resetting account is known.
+
+Code: `sdk/cliproxy/auth/selector_reset_aware.go`, tests next to it.
 
 ## Keeping up with upstream
 

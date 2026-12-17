@@ -205,7 +205,9 @@ routing:
   # response; a credential with no response yet is tried first so its reset time is learned.
   # Rate-limited credentials are in cooldown and are skipped, so traffic moves on by itself.
   # Credential priority still applies first. Credentials without Claude reset data use
-  # round-robin. Pair it with session-affinity: true to keep a session on one credential.
+  # round-robin. Leave session-affinity off with reset-aware: every request already goes to the
+  # same credential, and affinity would keep a conversation on the credential it started on
+  # (for example the one probed to learn its reset time) after a sooner reset is known.
   # weighted-round-robin uses each credential's integer weight (default 1, maximum 1,000,000).
   # Non-positive weights exclude the credential while this strategy is active.
   # Sticky requests (including inherited and LCP bindings) also consume weighted credits

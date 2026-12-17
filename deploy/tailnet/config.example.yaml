@@ -22,10 +22,10 @@ access:
 routing:
   # Fork feature: send traffic to the Claude account whose weekly window resets soonest.
   strategy: "reset-aware"
-  # Keep a conversation on one account (prompt cache); fail over when it is rate-limited.
-  session-affinity: true
-  session-affinity-ttl: "1h"
-  session-affinity-rebind-on: "any"
+  # Off on purpose: reset-aware already sends every request to the same account (the one that
+  # resets soonest). Affinity would pin a conversation to whichever account it started on,
+  # even after a sooner-resetting account is known.
+  session-affinity: false
 
 oauth:
   # Mounted from ./auths on the server.
